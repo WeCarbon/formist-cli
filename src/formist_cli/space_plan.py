@@ -53,13 +53,6 @@ DEFAULT_SUBJECT = "show"
 #: cannot disagree about what is settable.
 SETTABLE = (
     ("name", "--name", str, "plan label (NULL -> the config default, '<product> Max')"),
-    ("rolling_window_hours", "--rolling-window-hours", int, "length of the ROLLING window, in hours"),
-    (
-        "rolling_limit_standard_tokens",
-        "--rolling-limit",
-        int,
-        "standard tokens allowed inside the rolling window",
-    ),
     (
         "weekly_limit_standard_tokens",
         "--weekly-limit",
@@ -70,12 +63,19 @@ SETTABLE = (
     ("extra_seats", "--extra-seats", int, "members allowed beyond the tier's included members"),
 )
 
+#: The 5-hour rolling window gates nothing any more (weekly limits only). The two
+#: flags are still PARSED, hidden from ``--help``, so a script that passes one gets
+#: this explanation instead of argparse's "unrecognized arguments".
+RETIRED_ROLLING = (
+    ("rolling_window_hours", "--rolling-window-hours"),
+    ("rolling_limit_standard_tokens", "--rolling-limit"),
+)
+RETIRED_NOTE = "retired, not enforced (only the weekly limit applies)"
+
 #: The columns ``--use-tier-limits`` clears to NULL, so name and limits follow the
 #: tier's own config instead of the row.
 TIER_FOLLOWING = (
     "name",
-    "rolling_window_hours",
-    "rolling_limit_standard_tokens",
     "weekly_limit_standard_tokens",
 )
 
@@ -129,8 +129,6 @@ def render_plan(plan: dict | None) -> str:
         )
     fields = (
         ("name", plan.get("name")),
-        ("rolling_window_hours", plan.get("rolling_window_hours")),
-        ("rolling_limit_standard_tokens", plan.get("rolling_limit_standard_tokens")),
         ("weekly_limit_standard_tokens", plan.get("weekly_limit_standard_tokens")),
         ("week_reset_at", plan.get("week_reset_at")),
         ("additional_usage_enabled", plan.get("additional_usage_enabled")),
@@ -142,6 +140,8 @@ def render_plan(plan: dict | None) -> str:
     for key, value in fields:
         shown = "NULL (-> the configured default)" if value is None else value
         lines.append(f"  {key:<34} {shown}")
+    for key, _flag in RETIRED_ROLLING:
+        lines.append(f"  {key:<34} {plan.get(key)}  ({RETIRED_NOTE})")
     return "\n".join(lines)
 
 
@@ -200,13 +200,12 @@ def next_command(args, revision: str) -> str:
 # ===========================================================================
 _HELP = "read or set a space's usage plan (dry run unless --apply)"
 
-_DESCRIPTION = """A space's USAGE PLAN (space_plan): the two window limits and whether
-overage is allowed.
+_DESCRIPTION = """A space's USAGE PLAN (space_plan): the weekly limit and whether overage is
+allowed. The 5-hour rolling limit is retired and no longer settable.
 
   fm space-plan show --host evane --space <uuid>
   fm space-plan set  --host evane --space <uuid> --name '<product> Max' \\
-                     --rolling-window-hours 5 --rolling-limit 20000000 \\
-                     --weekly-limit 120000000 --additional-usage off
+                                          --weekly-limit 120000000 --additional-usage off
 
 A SPACE WITH NO PLAN ROW IS UNGATED. Every model call is allowed and
 nothing is settled. Creating the first row flips that space from FAIL-OPEN
@@ -251,6 +250,8 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--space", help="space UUID (never a name)")
     for field, flag, type_, help_text in SETTABLE:
         parser.add_argument(flag, dest=field, type=type_, default=None, help=help_text)
+    for field, flag in RETIRED_ROLLING:
+        parser.add_argument(flag, dest=field, type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument(
         "--additional-usage",
         dest="additional_usage",
@@ -262,7 +263,7 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
         "--use-tier-limits",
         dest="use_tier_limits",
         action="store_true",
-        help="clear name and the three limits to NULL so they follow --tier's config",
+        help="clear name and the weekly limit to NULL so they follow --tier's config",
     )
     parser.add_argument(
         "--apply",
@@ -298,6 +299,12 @@ def requested_fields(args) -> dict:
     the body (``model_fields_set``), so omitting a flag never silently NULLs a
     column that somebody else set.
     """
+    for field, flag in RETIRED_ROLLING:
+        if getattr(args, field, None) is not None:
+            raise SpacePlanError(
+                f"{flag} is retired: the 5-hour rolling limit is no longer enforced, only the "
+                "weekly limit is. Drop the flag and use --weekly-limit instead."
+            )
     body = {
         field: getattr(args, field)
         for field, _flag, _type, _help in SETTABLE

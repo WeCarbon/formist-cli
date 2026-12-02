@@ -148,7 +148,7 @@ def driven(monkeypatch):
 # ---------------------------------------------------------------------------
 def test_set_without_apply_sends_no_apply_flag_at_all(driven, capsys):
     stub = RecordingApi()
-    assert driven(stub, name="Evane Max", rolling_window_hours=5) == 0
+    assert driven(stub, name="Evane Max") == 0
     assert [method for method, _p, _b in stub.calls] == ["PUT"]
     body = stub.bodies[0]
     assert "apply" not in body, (
@@ -163,13 +163,13 @@ def test_set_without_apply_sends_no_apply_flag_at_all(driven, capsys):
 
 def test_the_printed_next_command_is_the_one_that_applies(driven, capsys):
     stub = RecordingApi()
-    driven(stub, name="Evane Max", rolling_limit_standard_tokens=20_000_000)
+    driven(stub, name="Evane Max", weekly_limit_standard_tokens=120_000_000)
     out = capsys.readouterr().out
     suggested = out.rsplit("\n  ", 1)[-1].strip()
     assert suggested.startswith("fm space-plan set")
     assert "--host evane" in suggested
     assert f"--space {SPACE}" in suggested
-    assert "--rolling-limit 20000000" in suggested
+    assert "--weekly-limit 120000000" in suggested
     assert suggested.endswith("--apply rev-aaaa")
 
 
@@ -251,8 +251,6 @@ def test_no_flag_combination_can_send_a_database_to_the_server(driven):
     driven(
         stub,
         name="Evane Max",
-        rolling_window_hours=5,
-        rolling_limit_standard_tokens=20_000_000,
         weekly_limit_standard_tokens=120_000_000,
         additional_usage="off",
         apply="rev-aaaa",
@@ -362,8 +360,6 @@ def test_tier_and_use_tier_limits_send_the_tier_and_null_the_overrides(driven, c
         "tier": "max",
         "extra_seats": 0,
         "name": None,
-        "rolling_window_hours": None,
-        "rolling_limit_standard_tokens": None,
         "weekly_limit_standard_tokens": None,
     }
     assert "--tier 'max' --extra-seats 0 --use-tier-limits --apply" in capsys.readouterr().out
@@ -374,3 +370,22 @@ def test_use_tier_limits_refuses_a_contradictory_limit(driven):
     with pytest.raises(space_plan.SpacePlanError, match="use-tier-limits"):
         driven(stub, tier="max", use_tier_limits=True, weekly_limit_standard_tokens=1)
     assert stub.calls == []
+
+
+@pytest.mark.parametrize("field", ["rolling_window_hours", "rolling_limit_standard_tokens"])
+def test_a_retired_rolling_flag_is_refused_with_an_explanation(driven, field):
+    stub = RecordingApi()
+    with pytest.raises(space_plan.SpacePlanError, match="retired"):
+        driven(stub, name="Evane Max", **{field: 5})
+    assert stub.calls == []
+
+
+def test_the_retired_rolling_flags_are_hidden_from_help_but_still_parse():
+    parser = space_plan.build_standalone_parser()
+    assert "--rolling" not in parser.format_help()
+    assert parser.parse_args(["set", "--rolling-limit", "5"]).rolling_limit_standard_tokens == 5
+
+
+def test_show_marks_the_rolling_columns_retired():
+    out = space_plan.render_plan({"name": "x", "rolling_window_hours": 5, "rolling_limit_standard_tokens": 1})
+    assert out.count("retired, not enforced") == 2
